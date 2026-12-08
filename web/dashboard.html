@@ -1,0 +1,366 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="robots" content="noindex">
+<title>Work Style Profile: Results</title>
+<link rel="stylesheet" href="app.css">
+</head>
+<body>
+<div class="top noprint"><div class="wrap">
+  <span class="brand">Work Style Profile</span>
+  <nav class="tabs hidden" id="tabs">
+    <button class="tab" data-tab="people">People</button>
+    <button class="tab" data-tab="match">Match</button>
+    <button class="tab" data-tab="guide">Style guide</button>
+    <button class="tab hidden" data-tab="access" id="accessTab">Access</button>
+  </nav>
+  <span class="grow"></span>
+  <span class="small muted" id="who"></span>
+  <button class="btn sm hidden" id="signout">Sign out</button>
+</div></div>
+<div class="wrap" id="main"><div class="card"><p class="muted">Loading…</p></div></div>
+<dialog id="dlg"></dialog>
+
+<script src="config.js"></script>
+<script src="vendor/supabase.js"></script>
+<script type="module">
+import { STYLES, STYLE_KEYS, BLENDS, RELATIONSHIPS, MATRIX, compat, compatLabel, pairNote, approachTips, profileName, bestFor } from "./profile-data.js";
+const CFG = window.WSP_CONFIG;
+const sb = window.supabase.createClient(CFG.url, CFG.key, { auth: { persistSession: true, detectSessionInUrl: false } });
+const $ = (s, el = document) => el.querySelector(s);
+const main = $("#main"), dlg = $("#dlg");
+const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+const GROUPS = ["Property manager", "Owner", "Employee", "Manager", "Leasing", "Maintenance", "Office", "Candidate", "Other"];
+const STATUS = { new: "Not sent", sent: "Invited", started: "Opened", completed: "Completed" };
+const fmt = (d) => d ? new Date(d).toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric" }) : "";
+let me = null, role = null, people = [], tab = "people", filt = { q: "", grp: "", st: "" }, sel = new Set();
+
+function toast(t) { const d = document.createElement("div"); d.className = "toast"; d.textContent = t; document.body.appendChild(d); setTimeout(() => d.remove(), 2600); }
+const canEdit = () => role === "owner" || role === "editor";
+const pill = (k) => k ? `<span class="pill ${k}">${STYLES[k].name}</span>` : "";
+const styleCell = (p) => p.primary_style ? `${pill(p.primary_style)} <span class="small muted">${esc(profileName(p.primary_style, p.secondary_style))}</span>` : `<span class="pill gray">${STATUS[p.status]}</span>`;
+const done = () => people.filter((p) => p.status === "completed" && p.scores);
+const linkFor = (p) => `${location.origin}${location.pathname.replace(/[^/]*$/, "")}take.html#t=${p.token}`;
+
+// ---------- sign in ----------
+async function boot() {
+  const h = new URLSearchParams(location.hash.slice(1));
+  if (h.get("login")) {
+    const { error } = await sb.auth.verifyOtp({ token_hash: h.get("login"), type: "magiclink" });
+    history.replaceState(null, "", location.pathname);
+    if (error) return signInView("That sign-in link has expired or was already used. Send yourself a new one.");
+  }
+  const { data: { session } } = await sb.auth.getSession();
+  if (!session) return signInView();
+  me = session.user.email;
+  const { data: r } = await sb.rpc("my_role");
+  role = r;
+  if (!role) {
+    main.innerHTML = `<div class="card narrow"><h2>No access</h2><p class="muted">${esc(me)} isn't on the access list for these results. Ask the owner to add you.</p><button class="btn" id="so">Sign out</button></div>`;
+    $("#so").onclick = signOut; return;
+  }
+  $("#who").textContent = `${me} · ${role}`;
+  $("#signout").classList.remove("hidden"); $("#signout").onclick = signOut;
+  $("#tabs").classList.remove("hidden");
+  if (role === "owner") $("#accessTab").classList.remove("hidden");
+  document.querySelectorAll(".tab").forEach((b) => b.onclick = () => { tab = b.dataset.tab; history.replaceState(null, "", location.pathname); render(); });
+  await load();
+  const pid = h.get("person");
+  if (pid && people.find((p) => p.id === pid)) return personView(pid);
+  render();
+}
+function signInView(msg = "") {
+  main.innerHTML = `<div class="card narrow" style="max-width:440px;margin:40px auto">
+    <h2>Sign in</h2><p class="muted">Enter your email and we'll send you a one-time sign-in link. Only people on the access list can see results.</p>
+    ${msg ? `<p class="err small">${esc(msg)}</p>` : ""}
+    <form id="f"><label for="em">Email</label><input id="em" type="email" autocomplete="email" required>
+    <div style="margin-top:14px"><button class="btn primary">Send sign-in link</button></div></form><p id="m" class="small muted" style="margin-top:12px"></p></div>`;
+  $("#f").onsubmit = async (e) => {
+    e.preventDefault(); const b = $("#f button"); b.disabled = true;
+    try {
+      const r = await fetch(CFG.url + "/functions/v1/login", { method: "POST", headers: { apikey: CFG.key, "Content-Type": "application/json" }, body: JSON.stringify({ email: $("#em").value }) });
+      $("#m").textContent = r.ok ? "If that email has access, a sign-in link is on its way. Check your inbox." : "That didn't work. Check the email address and try again.";
+    } catch { $("#m").textContent = "Can't connect. Try again."; }
+    b.disabled = false;
+  };
+}
+async function signOut() { await sb.auth.signOut(); location.href = location.pathname; }
+async function load() {
+  const { data, error } = await sb.from("people").select("*").order("created_at", { ascending: false });
+  if (error) { toast("Couldn't load people"); return; }
+  people = data;
+}
+function render() {
+  document.querySelectorAll(".tab").forEach((b) => b.classList.toggle("on", b.dataset.tab === tab));
+  ({ people: peopleView, match: matchView, guide: guideView, access: accessView })[tab]();
+}
+
+// ---------- people list ----------
+function peopleView() {
+  const q = filt.q.toLowerCase();
+  const rows = people.filter((p) => (!q || `${p.name} ${p.email ?? ""} ${p.company ?? ""}`.toLowerCase().includes(q)) && (!filt.grp || p.grp === filt.grp) && (!filt.st || (filt.st === "styleP" ? false : p.status === filt.st)));
+  const counts = Object.fromEntries(STYLE_KEYS.map((k) => [k, done().filter((p) => p.primary_style === k).length]));
+  const grps = [...new Set([...GROUPS, ...people.map((p) => p.grp)])];
+  main.innerHTML = `
+  <div class="row" style="margin-bottom:16px"><h1 class="grow" style="margin:0">People</h1>
+    ${canEdit() ? `<button class="btn" id="imp">Add a list</button><button class="btn primary" id="add">Add person</button>` : ""}</div>
+  <div class="grid3" style="grid-template-columns:repeat(5,1fr);margin-bottom:16px">
+    <div class="card" style="margin:0"><div class="small muted">Completed</div><div class="score">${done().length}<span class="small faint"> / ${people.length}</span></div></div>
+    ${STYLE_KEYS.map((k) => `<div class="card" style="margin:0"><div class="small muted"><span class="dot" style="background:${STYLES[k].color}"></span>${STYLES[k].name}</div><div class="score">${counts[k]}</div></div>`).join("")}
+  </div>
+  <div class="card">
+    <div class="row" style="margin-bottom:10px">
+      <input id="q" class="grow" placeholder="Search name, email or company" value="${esc(filt.q)}" style="max-width:320px">
+      <select id="g" style="width:auto"><option value="">All groups</option>${grps.map((g) => `<option ${filt.grp === g ? "selected" : ""}>${esc(g)}</option>`).join("")}</select>
+      <select id="s" style="width:auto"><option value="">Any status</option>${Object.entries(STATUS).map(([k, v]) => `<option value="${k}" ${filt.st === k ? "selected" : ""}>${v}</option>`).join("")}</select>
+      <span class="grow"></span>
+      ${canEdit() ? `<button class="btn" id="send" ${sel.size ? "" : "disabled"}>Email invite to selected (${sel.size})</button>` : ""}
+    </div>
+    ${rows.length ? `<table><thead><tr>${canEdit() ? `<th style="width:28px"><input type="checkbox" id="all" style="width:auto"></th>` : ""}<th>Name</th><th>Group</th><th>Style</th><th>Status</th><th>Updated</th></tr></thead><tbody>
+    ${rows.map((p) => `<tr class="click" data-id="${p.id}">${canEdit() ? `<td><input type="checkbox" class="ck" data-id="${p.id}" ${sel.has(p.id) ? "checked" : ""} style="width:auto"></td>` : ""}
+      <td><b>${esc(p.name)}</b><div class="small faint">${esc(p.email ?? "no email")}${p.company ? " · " + esc(p.company) : ""}</div></td>
+      <td>${esc(p.grp)}</td><td>${styleCell(p)}</td><td class="small">${STATUS[p.status]}${p.sent_count > 1 ? ` (${p.sent_count}×)` : ""}</td>
+      <td class="small muted">${fmt(p.completed_at || p.last_sent_at || p.created_at)}</td></tr>`).join("")}
+    </tbody></table>` : `<p class="muted">${people.length ? "No one matches those filters." : "No one yet. Add people, then email them their personal link or copy it to send yourself."}</p>`}
+  </div>`;
+  $("#q").oninput = (e) => { filt.q = e.target.value; const pos = e.target.selectionStart; peopleView(); const n = $("#q"); n.focus(); n.setSelectionRange(pos, pos); };
+  $("#g").onchange = (e) => { filt.grp = e.target.value; peopleView(); };
+  $("#s").onchange = (e) => { filt.st = e.target.value; peopleView(); };
+  main.querySelectorAll("tr.click").forEach((tr) => tr.onclick = (e) => { if (e.target.closest("input")) return; personView(tr.dataset.id); });
+  main.querySelectorAll(".ck").forEach((c) => c.onchange = () => { c.checked ? sel.add(c.dataset.id) : sel.delete(c.dataset.id); peopleView(); });
+  if ($("#all")) $("#all").onchange = (e) => { rows.forEach((p) => e.target.checked ? sel.add(p.id) : sel.delete(p.id)); peopleView(); };
+  if ($("#add")) $("#add").onclick = () => editPerson(null);
+  if ($("#imp")) $("#imp").onclick = importList;
+  if ($("#send")) $("#send").onclick = () => sendInvites([...sel]);
+}
+
+function modal(html) { dlg.innerHTML = `<div class="card">${html}</div>`; dlg.showModal(); }
+function editPerson(p) {
+  modal(`<h2>${p ? "Edit person" : "Add person"}</h2>
+  <form id="pf"><label>Full name</label><input name="name" required maxlength="120" value="${esc(p?.name)}">
+  <label>Email</label><input name="email" type="email" maxlength="254" value="${esc(p?.email)}">
+  <div class="grid2"><div><label>Group</label><input name="grp" list="grps" maxlength="60" value="${esc(p?.grp ?? "Property manager")}"><datalist id="grps">${GROUPS.map((g) => `<option>${g}</option>`).join("")}</datalist></div>
+  <div><label>Company or property</label><input name="company" maxlength="120" value="${esc(p?.company)}"></div></div>
+  <label>Private note</label><textarea name="note" maxlength="2000">${esc(p?.note)}</textarea>
+  <div class="row" style="margin-top:14px"><span class="grow"></span><button type="button" class="btn" id="cx">Cancel</button><button class="btn primary">Save</button></div></form>`);
+  $("#cx").onclick = () => dlg.close();
+  $("#pf").onsubmit = async (e) => {
+    e.preventDefault();
+    const f = Object.fromEntries(new FormData(e.target));
+    const row = { name: f.name.trim(), email: f.email.trim().toLowerCase() || null, grp: f.grp.trim() || "Other", company: f.company.trim() || null, note: f.note.trim() || null };
+    const { error } = p ? await sb.from("people").update(row).eq("id", p.id) : await sb.from("people").insert({ ...row, created_by: me });
+    if (error) return toast("Couldn't save: " + error.message);
+    dlg.close(); await load(); p ? personView(p.id) : render(); toast("Saved");
+  };
+}
+function importList() {
+  modal(`<h2>Add a list</h2><p class="muted small">One person per line: <b>Name, email, group, company</b>. Group and company are optional. You can paste straight from a spreadsheet.</p>
+  <textarea id="lst" style="min-height:180px" placeholder="Jane Smith, jane@example.com, Property manager&#10;Tom Lee, tom@example.com, Owner, Oak Street LLC"></textarea>
+  <label>Default group</label><input id="dg" list="grps2" value="Property manager"><datalist id="grps2">${GROUPS.map((g) => `<option>${g}</option>`).join("")}</datalist>
+  <p class="small err" id="ie"></p>
+  <div class="row"><span class="grow"></span><button class="btn" id="cx">Cancel</button><button class="btn primary" id="ok">Add</button></div>`);
+  $("#cx").onclick = () => dlg.close();
+  $("#ok").onclick = async () => {
+    const rows = [], bad = [];
+    $("#lst").value.split(/\r?\n/).map((l) => l.trim()).filter(Boolean).forEach((l, n) => {
+      const c = l.split(/\t|,/).map((x) => x.trim());
+      const email = (c.find((x) => /@/.test(x)) || "").toLowerCase();
+      const rest = c.filter((x) => x && x.toLowerCase() !== email);
+      if (!rest[0]) return bad.push(n + 1);
+      rows.push({ name: rest[0].slice(0, 120), email: email || null, grp: (rest[1] || $("#dg").value || "Other").slice(0, 60), company: rest[2]?.slice(0, 120) || null, created_by: me });
+    });
+    if (bad.length) return $("#ie").textContent = `Line ${bad.join(", ")} has no name.`;
+    if (!rows.length) return $("#ie").textContent = "Paste at least one person.";
+    const { error } = await sb.from("people").insert(rows);
+    if (error) return $("#ie").textContent = error.message;
+    dlg.close(); await load(); render(); toast(`Added ${rows.length}`);
+  };
+}
+function sendInvites(ids) {
+  const ps = people.filter((p) => ids.includes(p.id));
+  const ok = ps.filter((p) => p.email && p.status !== "completed");
+  modal(`<h2>Email the profile</h2>
+  <p>${ok.length} ${ok.length === 1 ? "person" : "people"} will get an email with their own private link.${ps.length - ok.length ? ` <span class="muted">${ps.length - ok.length} skipped (no email or already completed).</span>` : ""}</p>
+  <p class="small muted">${ok.slice(0, 12).map((p) => esc(p.name) + " &lt;" + esc(p.email) + "&gt;").join(", ")}${ok.length > 12 ? "…" : ""}</p>
+  <label>Message (optional, replaces the standard intro)</label><textarea id="msg" placeholder="We'd like you to take a short Work Style Profile. It helps us understand how you like to work and communicate."></textarea>
+  <p class="small muted">Replies go to ${esc(me)}.</p>
+  <div class="row"><span class="grow"></span><button class="btn" id="cx">Cancel</button><button class="btn primary" id="go" ${ok.length ? "" : "disabled"}>Send ${ok.length} email${ok.length === 1 ? "" : "s"}</button></div>`);
+  $("#cx").onclick = () => dlg.close();
+  $("#go").onclick = async () => {
+    $("#go").disabled = true; $("#go").textContent = "Sending…";
+    const { data, error } = await sb.functions.invoke("admin-mail", { body: { action: "invite", ids: ok.map((p) => p.id), message: $("#msg").value } });
+    dlg.close();
+    if (error) return toast("Sending failed. Check the email settings.");
+    const r = Object.values(data.results || {}); const sent = r.filter((x) => x === "sent").length;
+    toast(`Sent ${sent} of ${ok.length}`); sel.clear(); await load(); render();
+  };
+}
+
+// ---------- person ----------
+function bars(p) {
+  return STYLE_KEYS.map((k) => `<div class="row" style="gap:10px;margin:6px 0"><span style="width:84px" class="small"><b>${STYLES[k].name}</b></span><div class="bar grow"><i style="width:${p.scores.pct[k]}%;background:${STYLES[k].color}"></i></div><span class="small muted" style="width:34px;text-align:right">${p.scores.pct[k]}</span></div>`).join("");
+}
+function map(list, hi) {
+  // pace: up = fast; focus: left = task, right = people
+  const W = 280, c = W / 2, r = c - 16;
+  const q = [["P", 0, 0, "Pioneer"], ["C", 1, 0, "Connector"], ["R", 0, 1, "Architect"], ["A", 1, 1, "Anchor"]];
+  return `<svg viewBox="0 0 ${W} ${W}" width="100%" style="max-width:${W}px" role="img" aria-label="Style map">
+  ${q.map(([k, x, y, n]) => `<rect x="${x * c}" y="${y * c}" width="${c}" height="${c}" fill="${STYLES[k].color}" opacity=".09"/><text x="${x * c + (x ? c - 8 : 8)}" y="${y * c + (y ? c - 10 : 20)}" text-anchor="${x ? "end" : "start"}" font-size="12" font-weight="700" fill="${STYLES[k].color}">${n}</text>`).join("")}
+  <line x1="${c}" y1="4" x2="${c}" y2="${W - 4}" stroke="#d4d8e0"/><line x1="4" y1="${c}" x2="${W - 4}" y2="${c}" stroke="#d4d8e0"/>
+  <text x="${c}" y="12" text-anchor="middle" font-size="10" fill="#8a93a6">FAST-PACED</text><text x="${c}" y="${W - 4}" text-anchor="middle" font-size="10" fill="#8a93a6">STEADY</text>
+  ${list.map((p) => { const x = c - p.scores.focus * r * 1.6, y = c - p.scores.pace * r * 1.6; const on = hi && p.id === hi;
+    return `<circle cx="${Math.max(8, Math.min(W - 8, x))}" cy="${Math.max(8, Math.min(W - 8, y))}" r="${on ? 8 : 5}" fill="${STYLES[p.primary_style].color}" stroke="#fff" stroke-width="2" opacity="${hi && !on ? .45 : 1}"><title>${esc(p.name)}</title></circle>`; }).join("")}
+  </svg><div class="small faint" style="display:flex;justify-content:space-between;max-width:${W}px"><span>← Task-focused</span><span>People-focused →</span></div>`;
+}
+function matchList(p, rel, asA, pool) {
+  const list = pool.filter((o) => o.id !== p.id).map((o) => ({ o, s: asA ? compat(rel, p.scores.pct, o.scores.pct) : compat(rel, o.scores.pct, p.scores.pct) })).sort((a, b) => b.s - a.s).slice(0, 5);
+  if (!list.length) return `<p class="small muted">No one to compare with yet.</p>`;
+  return `<table>${list.map(({ o, s }) => `<tr class="click" data-pair="${o.id}" data-rel="${rel}" data-asa="${asA ? 1 : 0}"><td>${esc(o.name)}<div class="small faint">${esc(o.grp)}</div></td><td>${pill(o.primary_style)}</td><td style="text-align:right"><b>${s}</b><div class="small faint">${compatLabel(s)}</div></td></tr>`).join("")}</table>`;
+}
+function personView(id) {
+  const p = people.find((x) => x.id === id); if (!p) return render();
+  history.replaceState(null, "", "#person=" + id);
+  const top = `<div class="row noprint" style="margin-bottom:14px"><button class="btn sm" id="bk">← People</button><span class="grow"></span>
+    ${canEdit() ? `<button class="btn sm" id="ed">Edit</button>` : ""}
+    ${p.status !== "completed" ? `<button class="btn sm" id="cp">Copy survey link</button>${canEdit() && p.email ? `<button class="btn sm" id="sn">${p.sent_count ? "Resend" : "Email invite"}</button>` : ""}` : `<button class="btn sm" id="pr">Print</button>${canEdit() ? `<button class="btn sm" id="rs">Let them retake</button>` : ""}`}
+    ${canEdit() ? `<button class="btn sm danger" id="dl">Delete</button>` : ""}</div>
+    <div class="card"><div class="row"><div class="grow"><h1 style="margin:0">${esc(p.name)}</h1><div class="muted">${esc(p.grp)}${p.company ? " · " + esc(p.company) : ""}${p.email ? " · " + esc(p.email) : ""}</div></div>
+    <div style="text-align:right">${p.primary_style ? `${pill(p.primary_style)} ${p.secondary_style ? pill(p.secondary_style) : ""}<div style="font-weight:800;font-size:18px;margin-top:4px">${esc(profileName(p.primary_style, p.secondary_style))}</div>` : `<span class="pill gray">${STATUS[p.status]}</span>`}</div></div>
+    ${p.note ? `<p class="small muted" style="margin:10px 0 0">${esc(p.note)}</p>` : ""}</div>`;
+  if (!p.scores) {
+    main.innerHTML = top + `<div class="card"><p>${p.status === "started" ? "They've opened the survey but haven't finished." : "They haven't taken the survey yet."}</p><p class="small muted">Their private link: <code style="word-break:break-all">${esc(linkFor(p))}</code></p></div>`;
+    return wirePerson(p);
+  }
+  const S = STYLES[p.primary_style], S2 = p.secondary_style ? STYLES[p.secondary_style] : null;
+  const blend = p.secondary_style && BLENDS[p.primary_style + p.secondary_style];
+  const pool = done();
+  const owners = pool.filter((o) => /owner/i.test(o.grp)), pms = pool.filter((o) => /property manager|\bpm\b/i.test(o.grp));
+  const isPM = /property manager|\bpm\b/i.test(p.grp), isOwner = /owner/i.test(p.grp);
+  main.innerHTML = top + `
+  <div class="grid2">
+    <div class="card"><h3>Style scores</h3>${bars(p)}<p class="small muted" style="margin-top:10px">${S.tagline}${S2 ? ", with a " + S2.name + " side." : "."} ${blend ? esc(blend[1]) : ""}</p></div>
+    <div class="card"><h3>Where they sit</h3>${map(pool, p.id)}</div>
+  </div>
+  <div class="card"><h3>Overview</h3><p>${S.overview}</p>${S2 ? `<p class="muted"><b>${S2.name} side:</b> ${S2.overview.split(". ").slice(0, 2).join(". ")}.</p>` : ""}
+    <div class="grid2"><div><h3>Strengths</h3><ul class="tight">${S.strengths.map((x) => `<li>${x}</li>`).join("")}</ul></div>
+    <div><h3>Watch for</h3><ul class="tight">${S.blindspots.map((x) => `<li>${x}</li>`).join("")}</ul></div></div>
+    <p style="margin-top:12px"><b>Under stress:</b> ${S.stress}</p>
+    <div class="grid2"><div><h3>Motivated by</h3><ul class="tight">${S.motivators.map((x) => `<li>${x}</li>`).join("")}</ul></div>
+    <div><h3>Drained by</h3><ul class="tight">${S.drains.map((x) => `<li>${x}</li>`).join("")}</ul></div></div>
+    <p style="margin-top:12px"><b>Best environment:</b> ${S.environment}</p></div>
+  <div class="card"><h3>How to communicate with ${esc(p.name.split(" ")[0])}</h3><div class="grid2">
+    <div><b style="color:var(--A)">Do</b><ul class="tight">${S.communicate.do.map((x) => `<li>${x}</li>`).join("")}</ul></div>
+    <div><b style="color:var(--P)">Don't</b><ul class="tight">${S.communicate.dont.map((x) => `<li>${x}</li>`).join("")}</ul></div></div>
+    <h3 style="margin-top:14px">How to work with them</h3><ul class="tight">${S.workWith.map((x) => `<li>${x}</li>`).join("")}</ul></div>
+  <div class="grid3">
+    <div class="card"><h3>Best boss type</h3><p>${S.bestBoss.styles.map(pill).join(" ")}</p><p class="small">${S.bestBoss.text}</p></div>
+    <div class="card"><h3>Best peers</h3><p>${S.bestPeers.styles.map(pill).join(" ")}</p><p class="small">${S.bestPeers.text}</p></div>
+    <div class="card"><h3>As a leader</h3><p class="small">${S.asLeader}</p></div>
+  </div>
+  <div class="grid2">
+    <div class="card"><h3>As a property manager</h3><p class="small">${S.asPM}</p></div>
+    <div class="card"><h3>As an owner or client</h3><p class="small">${S.asOwner}</p></div>
+  </div>
+  <h2 style="margin-top:8px">Best matches among your people</h2><p class="small muted">Click a name to see how the two of them work together. Scores are guidelines for starting a conversation, not a reason to hire, fire or reassign on their own.</p>
+  <div class="grid2">
+    ${isPM || !isOwner ? `<div class="card"><h3>Owners they'd serve best</h3>${matchList(p, "pmOwner", true, owners)}</div>` : ""}
+    ${isOwner ? `<div class="card"><h3>Property managers who'd fit them best</h3>${matchList(p, "pmOwner", false, pms)}</div>` : ""}
+    <div class="card"><h3>Bosses they'd work best for</h3>${matchList(p, "boss", true, pool)}</div>
+    <div class="card"><h3>Best peers to work with</h3>${matchList(p, "peers", true, pool)}</div>
+    <div class="card"><h3>People they'd manage best</h3>${matchList(p, "boss", false, pool)}</div>
+  </div>`;
+  main.querySelectorAll("[data-pair]").forEach((tr) => tr.onclick = () => {
+    const o = tr.dataset.pair, asA = tr.dataset.asa === "1";
+    tab = "match"; matchState = { rel: tr.dataset.rel, a: asA ? p.id : o, b: asA ? o : p.id }; history.replaceState(null, "", location.pathname); render();
+  });
+  wirePerson(p);
+}
+function wirePerson(p) {
+  $("#bk").onclick = () => { history.replaceState(null, "", location.pathname); tab = "people"; render(); };
+  if ($("#ed")) $("#ed").onclick = () => editPerson(p);
+  if ($("#cp")) $("#cp").onclick = async () => { try { await navigator.clipboard.writeText(linkFor(p)); toast("Link copied"); } catch { prompt("Copy this link", linkFor(p)); } };
+  if ($("#sn")) $("#sn").onclick = () => sendInvites([p.id]);
+  if ($("#pr")) $("#pr").onclick = () => print();
+  if ($("#rs")) $("#rs").onclick = async () => {
+    if (!confirm(`Clear ${p.name}'s answers so they can take it again with the same link?`)) return;
+    const { error } = await sb.from("people").update({ status: "sent", answers: null, scores: null, primary_style: null, secondary_style: null, completed_at: null }).eq("id", p.id);
+    if (error) return toast(error.message); await load(); personView(p.id);
+  };
+  if ($("#dl")) $("#dl").onclick = async () => {
+    if (!confirm(`Delete ${p.name} and their results? This can't be undone.`)) return;
+    const { error } = await sb.from("people").delete().eq("id", p.id);
+    if (error) return toast(error.message); await load(); tab = "people"; history.replaceState(null, "", location.pathname); render();
+  };
+}
+
+// ---------- match ----------
+let matchState = { rel: "pmOwner", a: "", b: "" };
+function matchView() {
+  const pool = done();
+  const R = RELATIONSHIPS[matchState.rel];
+  const opts = (v) => `<option value="">Choose…</option>` + pool.map((p) => `<option value="${p.id}" ${v === p.id ? "selected" : ""}>${esc(p.name)} (${esc(p.grp)}, ${STYLES[p.primary_style].name})</option>`).join("");
+  const A = pool.find((p) => p.id === matchState.a), B = pool.find((p) => p.id === matchState.b);
+  let out = "";
+  if (A && B && A.id !== B.id) {
+    const s = compat(matchState.rel, A.scores.pct, B.scores.pct), n = pairNote(A.primary_style, B.primary_style);
+    const fa = A.name.split(" ")[0], fb = B.name.split(" ")[0];
+    out = `<div class="card"><div class="row"><div class="grow"><h2 style="margin:0">${esc(A.name)} &amp; ${esc(B.name)}</h2><div class="muted">${R.a}: ${esc(fa)} ${pill(A.primary_style)} · ${R.b}: ${esc(fb)} ${pill(B.primary_style)}</div></div>
+      <div style="text-align:right"><div class="score">${s}</div><div class="small muted">${compatLabel(s)}</div></div></div></div>
+    ${n ? `<div class="grid3"><div class="card"><h3>What works</h3><p class="small">${n.works}</p></div><div class="card"><h3>Where it rubs</h3><p class="small">${n.friction}</p></div><div class="card"><h3>Make it work</h3><p class="small">${n.tip}</p></div></div>` : ""}
+    <div class="grid2"><div class="card"><h3>How ${esc(fa)} should approach ${esc(fb)}</h3><ul class="tight">${approachTips(A.primary_style, B.primary_style).map((x) => `<li>${x}</li>`).join("")}</ul></div>
+    <div class="card"><h3>How ${esc(fb)} should approach ${esc(fa)}</h3><ul class="tight">${approachTips(B.primary_style, A.primary_style).map((x) => `<li>${x}</li>`).join("")}</ul></div></div>`;
+  }
+  main.innerHTML = `<h1>Match two people</h1><p class="muted">Pick a relationship and two people who've completed the profile.</p>
+  <div class="card"><div class="grid3">
+    <div><label>Relationship</label><select id="rel">${Object.entries(RELATIONSHIPS).map(([k, v]) => `<option value="${k}" ${matchState.rel === k ? "selected" : ""}>${v.label}</option>`).join("")}</select></div>
+    <div><label>${R.a}</label><select id="a">${opts(matchState.a)}</select></div>
+    <div><label>${R.b}</label><select id="b">${opts(matchState.b)}</select></div></div>
+    ${pool.length < 2 ? `<p class="small muted" style="margin-top:10px">At least two people need to finish the profile first.</p>` : ""}</div>${out}
+  ${pool.length ? `<div class="card"><h3>Everyone on the map</h3>${map(pool, matchState.a || null)}</div>` : ""}`;
+  $("#rel").onchange = (e) => { matchState.rel = e.target.value; matchView(); };
+  $("#a").onchange = (e) => { matchState.a = e.target.value; matchView(); };
+  $("#b").onchange = (e) => { matchState.b = e.target.value; matchView(); };
+}
+
+// ---------- guide ----------
+function guideView() {
+  const mtx = (rel) => { const R = RELATIONSHIPS[rel]; return `<table><thead><tr><th>${R.a} ↓ / ${R.b} →</th>${STYLE_KEYS.map((k) => `<th>${STYLES[k].name}</th>`).join("")}</tr></thead><tbody>${STYLE_KEYS.map((x) => `<tr><td>${pill(x)}</td>${STYLE_KEYS.map((y) => { const v = MATRIX[rel][x][y]; return `<td style="background:rgba(47,143,98,${Math.max(0, (v - 45) / 70)})"><b>${v}</b></td>`; }).join("")}</tr>`).join("")}</tbody></table>`; };
+  main.innerHTML = `<h1>Style guide</h1>
+  <p class="muted">Four work styles on two scales: how fast someone moves (fast and assertive, or steady and measured) and what they focus on (tasks and results, or people and relationships). Everyone has some of all four. Their highest score is their main style.</p>
+  <div class="grid2">${STYLE_KEYS.map((k) => { const S = STYLES[k]; return `<div class="card" style="border-top:4px solid ${S.color}"><h2>${S.name}</h2><p class="small muted">${S.tagline}</p><p class="small">${S.overview}</p>
+    <p class="small"><b>Talk to them:</b> ${S.communicate.do.slice(0, 2).join(" ")}</p><p class="small"><b>Best boss:</b> ${S.bestBoss.styles.map((x) => STYLES[x].name).join(" or ")} · <b>Best peers:</b> ${S.bestPeers.styles.map((x) => STYLES[x].name).join(" or ")}</p></div>`; }).join("")}</div>
+  <h2>Pairing guide</h2><p class="small muted">How well each combination usually works, 0 to 100. A person's real score blends all four of their style scores, so two people with the same main style can score differently.</p>
+  <div class="grid2"><div class="card"><h3>Property manager and owner</h3>${mtx("pmOwner")}</div><div class="card"><h3>Employee and boss</h3>${mtx("boss")}</div><div class="card"><h3>Peers</h3>${mtx("peers")}</div>
+  <div class="card"><h3>About this profile</h3><p class="small">An original assessment written for Motion PMG, built on the widely used pace and focus model of work styles. It describes preferences, not ability. Use it to understand people and plan how to work together, not as the only reason to hire, promote or reassign someone.</p></div></div>`;
+}
+
+// ---------- access ----------
+async function accessView() {
+  if (role !== "owner") { tab = "people"; return render(); }
+  const { data: rows } = await sb.from("team_access").select("*").order("added_at");
+  main.innerHTML = `<h1>Access</h1><p class="muted">Only people on this list can sign in and see results. Owners can do everything, including managing this list. Editors can add people and send invites. Viewers can only look.</p>
+  <div class="card"><table><thead><tr><th>Email</th><th>Role</th><th>Added</th><th></th></tr></thead><tbody>
+  ${(rows || []).map((r) => `<tr><td>${esc(r.email)}${r.email === me.toLowerCase() ? ' <span class="small faint">(you)</span>' : ""}</td>
+    <td><select data-email="${esc(r.email)}" class="rl" style="width:auto">${["owner", "editor", "viewer"].map((x) => `<option ${r.role === x ? "selected" : ""}>${x}</option>`).join("")}</select></td>
+    <td class="small muted">${fmt(r.added_at)}</td><td style="text-align:right">${r.email === me.toLowerCase() ? "" : `<button class="btn sm danger rm" data-email="${esc(r.email)}">Remove</button>`}</td></tr>`).join("")}
+  </tbody></table></div>
+  <div class="card"><h3>Give someone access</h3><form id="af" class="row"><input id="ae" type="email" required placeholder="name@company.com" class="grow" style="max-width:320px">
+  <select id="ar" style="width:auto"><option value="viewer">viewer</option><option value="editor">editor</option><option value="owner">owner</option></select>
+  <label class="row small" style="margin:0;font-weight:500"><input type="checkbox" id="an" checked style="width:auto"> Email them</label>
+  <button class="btn primary">Add</button></form></div>`;
+  main.querySelectorAll(".rl").forEach((s) => s.onchange = async () => { const { error } = await sb.from("team_access").update({ role: s.value }).eq("email", s.dataset.email); toast(error ? (error.message.includes("last_owner") ? "There must be at least one owner" : error.message) : "Updated"); accessView(); });
+  main.querySelectorAll(".rm").forEach((b) => b.onclick = async () => { if (!confirm(`Remove ${b.dataset.email}?`)) return; const { error } = await sb.from("team_access").delete().eq("email", b.dataset.email); toast(error ? error.message : "Removed"); accessView(); });
+  $("#af").onsubmit = async (e) => {
+    e.preventDefault(); const email = $("#ae").value.trim().toLowerCase();
+    const { error } = await sb.from("team_access").insert({ email, role: $("#ar").value, added_by: me });
+    if (error) return toast(error.code === "23505" ? "Already on the list" : error.message);
+    if ($("#an").checked) { const { error: e2 } = await sb.functions.invoke("admin-mail", { body: { action: "access", email } }); toast(e2 ? "Added, but the email didn't send" : "Added and emailed"); } else toast("Added");
+    accessView();
+  };
+}
+boot();
+</script>
+</body>
+</html>
