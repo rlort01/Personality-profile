@@ -6,7 +6,7 @@ on a private dashboard with communication tips and best-match suggestions (PM �
 
 | Piece | Where |
 |---|---|
-| Site | `web/` — static pages on Vercel (team Motion PMG, project `work-style-profile`, deploys from `main`). `dashboard.html` results, `take.html` the survey |
+| Site | `web/` — static pages on Vercel (team Motion PMG, project `work-style-profile`, root directory `web`). Live: https://work-style-profile-one.vercel.app. `dashboard.html` results, `take.html` the survey |
 | Questions, scoring, style write-ups, pairing scores | `web/profile-data.js` (one file; also copied into the `survey` function) |
 | Database and access rules | `supabase/migration.sql` (Supabase project personality-profile, id `szxonleqluejqfkesuwm`, us-east-2) |
 | Server functions | `supabase/functions/`: `survey` (public, by link token), `login` (emails sign-in links), `admin-mail` (invites and access notices) |

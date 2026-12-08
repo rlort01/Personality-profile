@@ -84,3 +84,8 @@ end $$;
 drop trigger if exists keep_one_owner on public.team_access;
 create trigger keep_one_owner before update or delete on public.team_access
   for each row execute function public.keep_one_owner();
+
+-- Supabase does not grant table access to the server key automatically on new projects,
+-- and TRUNCATE skips row-level security, so nobody signed in gets it.
+grant select, insert, update, delete on public.people, public.team_access to service_role;
+revoke truncate, trigger, references on public.people, public.team_access from authenticated, anon;
