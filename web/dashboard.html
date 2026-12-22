@@ -26,7 +26,8 @@
 <script src="config.js"></script>
 <script src="vendor/supabase.js"></script>
 <script type="module">
-import { STYLES, STYLE_KEYS, BLENDS, RELATIONSHIPS, MATRIX, compat, compatLabel, pairNote, approachTips, profileName, bestFor } from "./profile-data.js";
+import { STYLES, STYLE_KEYS, BLENDS, RELATIONSHIPS, MATRIX, compat, compatLabel, pairNote, approachTips, profileName } from "./profile-data.js";
+import { parseList } from "./import-list.js";
 const CFG = window.WSP_CONFIG;
 const sb = window.supabase.createClient(CFG.url, CFG.key, { auth: { persistSession: true, detectSessionInUrl: false } });
 const $ = (s, el = document) => el.querySelector(s);
@@ -41,21 +42,27 @@ function toast(t) { const d = document.createElement("div"); d.className = "toas
 const canEdit = () => role === "owner" || role === "editor";
 const pill = (k) => k ? `<span class="pill ${k}">${STYLES[k].name}</span>` : "";
 const styleCell = (p) => p.primary_style ? `${pill(p.primary_style)} <span class="small muted">${esc(profileName(p.primary_style, p.secondary_style))}</span>` : `<span class="pill gray">${STATUS[p.status]}</span>`;
+const an = (w) => (/^[AEIOU]/i.test(w) ? "an " : "a ") + w;
 const done = () => people.filter((p) => p.status === "completed" && p.scores);
 const linkFor = (p) => `${location.origin}${location.pathname.replace(/[^/]*$/, "")}take.html#t=${p.token}`;
 
 // ---------- sign in ----------
 async function boot() {
   const h = new URLSearchParams(location.hash.slice(1));
+  let linkError = false;
   if (h.get("login")) {
     const { error } = await sb.auth.verifyOtp({ token_hash: h.get("login"), type: "magiclink" });
     history.replaceState(null, "", location.pathname);
-    if (error) return signInView("That sign-in link has expired or was already used. Send yourself a new one.");
+    linkError = !!error;
   }
   const { data: { session } } = await sb.auth.getSession();
-  if (!session) return signInView();
+  if (!session) return signInView(linkError ? "That sign-in link has expired or was already used. Send yourself a new one." : "");
   me = session.user.email;
-  const { data: r } = await sb.rpc("my_role");
+  const { data: r, error: roleError } = await sb.rpc("my_role");
+  if (roleError) {
+    main.innerHTML = `<div class="card narrow"><h2>Can't load the dashboard</h2><p class="muted">Check your connection and try again.</p><button class="btn primary" id="again">Try again</button> <button class="btn" id="so">Sign out</button></div>`;
+    $("#again").onclick = () => location.reload(); $("#so").onclick = signOut; return;
+  }
   role = r;
   if (!role) {
     main.innerHTML = `<div class="card narrow"><h2>No access</h2><p class="muted">${esc(me)} isn't on the access list for these results. Ask the owner to add you.</p><button class="btn" id="so">Sign out</button></div>`;
@@ -100,13 +107,13 @@ function render() {
 // ---------- people list ----------
 function peopleView() {
   const q = filt.q.toLowerCase();
-  const rows = people.filter((p) => (!q || `${p.name} ${p.email ?? ""} ${p.company ?? ""}`.toLowerCase().includes(q)) && (!filt.grp || p.grp === filt.grp) && (!filt.st || (filt.st === "styleP" ? false : p.status === filt.st)));
+  const rows = people.filter((p) => (!q || `${p.name} ${p.email ?? ""} ${p.company ?? ""}`.toLowerCase().includes(q)) && (!filt.grp || p.grp === filt.grp) && (!filt.st || p.status === filt.st));
   const counts = Object.fromEntries(STYLE_KEYS.map((k) => [k, done().filter((p) => p.primary_style === k).length]));
   const grps = [...new Set([...GROUPS, ...people.map((p) => p.grp)])];
   main.innerHTML = `
   <div class="row" style="margin-bottom:16px"><h1 class="grow" style="margin:0">People</h1>
     ${canEdit() ? `<button class="btn" id="imp">Add a list</button><button class="btn primary" id="add">Add person</button>` : ""}</div>
-  <div class="grid3" style="grid-template-columns:repeat(5,1fr);margin-bottom:16px">
+  <div class="stats">
     <div class="card" style="margin:0"><div class="small muted">Completed</div><div class="score">${done().length}<span class="small faint"> / ${people.length}</span></div></div>
     ${STYLE_KEYS.map((k) => `<div class="card" style="margin:0"><div class="small muted"><span class="dot" style="background:${STYLES[k].color}"></span>${STYLES[k].name}</div><div class="score">${counts[k]}</div></div>`).join("")}
   </div>
@@ -118,8 +125,8 @@ function peopleView() {
       <span class="grow"></span>
       ${canEdit() ? `<button class="btn" id="send" ${sel.size ? "" : "disabled"}>Email invite to selected (${sel.size})</button>` : ""}
     </div>
-    ${rows.length ? `<table><thead><tr>${canEdit() ? `<th style="width:28px"><input type="checkbox" id="all" style="width:auto"></th>` : ""}<th>Name</th><th>Group</th><th>Style</th><th>Status</th><th>Updated</th></tr></thead><tbody>
-    ${rows.map((p) => `<tr class="click" data-id="${p.id}">${canEdit() ? `<td><input type="checkbox" class="ck" data-id="${p.id}" ${sel.has(p.id) ? "checked" : ""} style="width:auto"></td>` : ""}
+    ${rows.length ? `<table><thead><tr>${canEdit() ? `<th style="width:28px"><input type="checkbox" id="all" aria-label="Select everyone shown" ${rows.every((p) => sel.has(p.id)) ? "checked" : ""} style="width:auto"></th>` : ""}<th>Name</th><th>Group</th><th>Style</th><th>Status</th><th>Updated</th></tr></thead><tbody>
+    ${rows.map((p) => `<tr class="click" data-id="${p.id}">${canEdit() ? `<td><input type="checkbox" class="ck" aria-label="Select ${esc(p.name)}" data-id="${p.id}" ${sel.has(p.id) ? "checked" : ""} style="width:auto"></td>` : ""}
       <td><b>${esc(p.name)}</b><div class="small faint">${esc(p.email ?? "no email")}${p.company ? " · " + esc(p.company) : ""}</div></td>
       <td>${esc(p.grp)}</td><td>${styleCell(p)}</td><td class="small">${STATUS[p.status]}${p.sent_count > 1 ? ` (${p.sent_count}×)` : ""}</td>
       <td class="small muted">${fmt(p.completed_at || p.last_sent_at || p.created_at)}</td></tr>`).join("")}
@@ -163,17 +170,12 @@ function importList() {
   <div class="row"><span class="grow"></span><button class="btn" id="cx">Cancel</button><button class="btn primary" id="ok">Add</button></div>`);
   $("#cx").onclick = () => dlg.close();
   $("#ok").onclick = async () => {
-    const rows = [], bad = [];
-    $("#lst").value.split(/\r?\n/).map((l) => l.trim()).filter(Boolean).forEach((l, n) => {
-      const c = l.split(/\t|,/).map((x) => x.trim());
-      const email = (c.find((x) => /@/.test(x)) || "").toLowerCase();
-      const rest = c.filter((x) => x && x.toLowerCase() !== email);
-      if (!rest[0]) return bad.push(n + 1);
-      rows.push({ name: rest[0].slice(0, 120), email: email || null, grp: (rest[1] || $("#dg").value || "Other").slice(0, 60), company: rest[2]?.slice(0, 120) || null, created_by: me });
-    });
-    if (bad.length) return $("#ie").textContent = `Line ${bad.join(", ")} has no name.`;
+    const { rows, noName, badEmail } = parseList($("#lst").value, $("#dg").value.trim());
+    const lines = (a) => `Line${a.length > 1 ? "s" : ""} ${a.join(", ")}`;
+    if (noName.length) return $("#ie").textContent = `${lines(noName)}: no name.`;
+    if (badEmail.length) return $("#ie").textContent = `${lines(badEmail)}: the email address doesn't look right.`;
     if (!rows.length) return $("#ie").textContent = "Paste at least one person.";
-    const { error } = await sb.from("people").insert(rows);
+    const { error } = await sb.from("people").insert(rows.map((r) => ({ ...r, created_by: me })));
     if (error) return $("#ie").textContent = error.message;
     dlg.close(); await load(); render(); toast(`Added ${rows.length}`);
   };
@@ -190,11 +192,19 @@ function sendInvites(ids) {
   $("#cx").onclick = () => dlg.close();
   $("#go").onclick = async () => {
     $("#go").disabled = true; $("#go").textContent = "Sending…";
-    const { data, error } = await sb.functions.invoke("admin-mail", { body: { action: "invite", ids: ok.map((p) => p.id), message: $("#msg").value } });
+    const message = $("#msg").value, sent = new Set();
+    for (let n = 0; n < ok.length; n += 25) { // small batches, so a long list can't time out part-way
+      const { data, error } = await sb.functions.invoke("admin-mail", { body: { action: "invite", ids: ok.slice(n, n + 25).map((p) => p.id), message } });
+      if (error) break;
+      Object.entries(data.results || {}).forEach(([id, x]) => { if (x === "sent") sent.add(id); });
+      if ($("#go")) $("#go").textContent = `Sending… ${Math.min(n + 25, ok.length)} of ${ok.length}`;
+    }
     dlg.close();
-    if (error) return toast("Sending failed. Check the email settings.");
-    const r = Object.values(data.results || {}); const sent = r.filter((x) => x === "sent").length;
-    toast(`Sent ${sent} of ${ok.length}`); sel.clear(); await load(); render();
+    // Anyone it didn't reach stays selected, so sending again only goes to them.
+    const missed = ok.filter((p) => !sent.has(p.id));
+    sel = new Set(missed.map((p) => p.id));
+    toast(!sent.size ? "Sending failed. Check the email settings." : missed.length ? `Sent ${sent.size} of ${ok.length}. The rest are still selected.` : `Sent ${sent.size}`);
+    await load(); tab = "people"; history.replaceState(null, "", location.pathname); render();
   };
 }
 
@@ -224,13 +234,13 @@ function personView(id) {
   history.replaceState(null, "", "#person=" + id);
   const top = `<div class="row noprint" style="margin-bottom:14px"><button class="btn sm" id="bk">← People</button><span class="grow"></span>
     ${canEdit() ? `<button class="btn sm" id="ed">Edit</button>` : ""}
-    ${p.status !== "completed" ? `<button class="btn sm" id="cp">Copy survey link</button>${canEdit() && p.email ? `<button class="btn sm" id="sn">${p.sent_count ? "Resend" : "Email invite"}</button>` : ""}` : `<button class="btn sm" id="pr">Print</button>${canEdit() ? `<button class="btn sm" id="rs">Let them retake</button>` : ""}`}
+    ${p.status !== "completed" ? `${canEdit() ? `<button class="btn sm" id="cp">Copy survey link</button>` : ""}${canEdit() && p.email ? `<button class="btn sm" id="sn">${p.sent_count ? "Resend" : "Email invite"}</button>` : ""}` : `<button class="btn sm" id="pr">Print</button>${canEdit() ? `<button class="btn sm" id="rs">Let them retake</button>` : ""}`}
     ${canEdit() ? `<button class="btn sm danger" id="dl">Delete</button>` : ""}</div>
     <div class="card"><div class="row"><div class="grow"><h1 style="margin:0">${esc(p.name)}</h1><div class="muted">${esc(p.grp)}${p.company ? " · " + esc(p.company) : ""}${p.email ? " · " + esc(p.email) : ""}</div></div>
     <div style="text-align:right">${p.primary_style ? `${pill(p.primary_style)} ${p.secondary_style ? pill(p.secondary_style) : ""}<div style="font-weight:800;font-size:18px;margin-top:4px">${esc(profileName(p.primary_style, p.secondary_style))}</div>` : `<span class="pill gray">${STATUS[p.status]}</span>`}</div></div>
     ${p.note ? `<p class="small muted" style="margin:10px 0 0">${esc(p.note)}</p>` : ""}</div>`;
   if (!p.scores) {
-    main.innerHTML = top + `<div class="card"><p>${p.status === "started" ? "They've opened the survey but haven't finished." : "They haven't taken the survey yet."}</p><p class="small muted">Their private link: <code style="word-break:break-all">${esc(linkFor(p))}</code></p></div>`;
+    main.innerHTML = top + `<div class="card"><p>${p.status === "started" ? "They've opened the survey but haven't finished." : "They haven't taken the survey yet."}</p>${canEdit() ? `<p class="small muted">Their private link: <code style="word-break:break-all">${esc(linkFor(p))}</code></p>` : ""}</div>`;
     return wirePerson(p);
   }
   const S = STYLES[p.primary_style], S2 = p.secondary_style ? STYLES[p.secondary_style] : null;
@@ -240,7 +250,7 @@ function personView(id) {
   const isPM = /property manager|\bpm\b/i.test(p.grp), isOwner = /owner/i.test(p.grp);
   main.innerHTML = top + `
   <div class="grid2">
-    <div class="card"><h3>Style scores</h3>${bars(p)}<p class="small muted" style="margin-top:10px">${S.tagline}${S2 ? ", with a " + S2.name + " side." : "."} ${blend ? esc(blend[1]) : ""}</p></div>
+    <div class="card"><h3>Style scores</h3>${bars(p)}<p class="small muted" style="margin-top:10px">${S.tagline}${S2 ? ", with " + an(S2.name) + " side." : "."} ${blend ? esc(blend[1]) : ""}</p></div>
     <div class="card"><h3>Where they sit</h3>${map(pool, p.id)}</div>
   </div>
   <div class="card"><h3>Overview</h3><p>${S.overview}</p>${S2 ? `<p class="muted"><b>${S2.name} side:</b> ${S2.overview.split(". ").slice(0, 2).join(". ")}.</p>` : ""}
@@ -291,7 +301,7 @@ function wirePerson(p) {
   if ($("#dl")) $("#dl").onclick = async () => {
     if (!confirm(`Delete ${p.name} and their results? This can't be undone.`)) return;
     const { error } = await sb.from("people").delete().eq("id", p.id);
-    if (error) return toast(error.message); await load(); tab = "people"; history.replaceState(null, "", location.pathname); render();
+    if (error) return toast(error.message); sel.delete(p.id); await load(); tab = "people"; history.replaceState(null, "", location.pathname); render();
   };
 }
 
@@ -317,7 +327,7 @@ function matchView() {
     <div><label>Relationship</label><select id="rel">${Object.entries(RELATIONSHIPS).map(([k, v]) => `<option value="${k}" ${matchState.rel === k ? "selected" : ""}>${v.label}</option>`).join("")}</select></div>
     <div><label>${R.a}</label><select id="a">${opts(matchState.a)}</select></div>
     <div><label>${R.b}</label><select id="b">${opts(matchState.b)}</select></div></div>
-    ${pool.length < 2 ? `<p class="small muted" style="margin-top:10px">At least two people need to finish the profile first.</p>` : ""}</div>${out}
+    ${pool.length < 2 ? `<p class="small muted" style="margin-top:10px">At least two people need to finish the profile first.</p>` : A && A === B ? `<p class="small muted" style="margin-top:10px">Pick two different people.</p>` : ""}</div>${out}
   ${pool.length ? `<div class="card"><h3>Everyone on the map</h3>${map(pool, matchState.a || null)}</div>` : ""}`;
   $("#rel").onchange = (e) => { matchState.rel = e.target.value; matchView(); };
   $("#a").onchange = (e) => { matchState.a = e.target.value; matchView(); };
@@ -340,6 +350,7 @@ function guideView() {
 async function accessView() {
   if (role !== "owner") { tab = "people"; return render(); }
   const { data: rows } = await sb.from("team_access").select("*").order("added_at");
+  if (tab !== "access") return; // they moved to another tab while this loaded
   main.innerHTML = `<h1>Access</h1><p class="muted">Only people on this list can sign in and see results. Owners can do everything, including managing this list. Editors can add people and send invites. Viewers can only look.</p>
   <div class="card"><table><thead><tr><th>Email</th><th>Role</th><th>Added</th><th></th></tr></thead><tbody>
   ${(rows || []).map((r) => `<tr><td>${esc(r.email)}${r.email === me.toLowerCase() ? ' <span class="small faint">(you)</span>' : ""}</td>
@@ -350,7 +361,7 @@ async function accessView() {
   <select id="ar" style="width:auto"><option value="viewer">viewer</option><option value="editor">editor</option><option value="owner">owner</option></select>
   <label class="row small" style="margin:0;font-weight:500"><input type="checkbox" id="an" checked style="width:auto"> Email them</label>
   <button class="btn primary">Add</button></form></div>`;
-  main.querySelectorAll(".rl").forEach((s) => s.onchange = async () => { const { error } = await sb.from("team_access").update({ role: s.value }).eq("email", s.dataset.email); toast(error ? (error.message.includes("last_owner") ? "There must be at least one owner" : error.message) : "Updated"); accessView(); });
+  main.querySelectorAll(".rl").forEach((s) => s.onchange = async () => { const { error } = await sb.from("team_access").update({ role: s.value }).eq("email", s.dataset.email); if (!error && s.dataset.email === me.toLowerCase()) return location.reload(); toast(error ? (error.message.includes("last_owner") ? "There must be at least one owner" : error.message) : "Updated"); accessView(); });
   main.querySelectorAll(".rm").forEach((b) => b.onclick = async () => { if (!confirm(`Remove ${b.dataset.email}?`)) return; const { error } = await sb.from("team_access").delete().eq("email", b.dataset.email); toast(error ? error.message : "Removed"); accessView(); });
   $("#af").onsubmit = async (e) => {
     e.preventDefault(); const email = $("#ae").value.trim().toLowerCase();

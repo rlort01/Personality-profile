@@ -42,16 +42,27 @@ async function start() {
   if (!/^[0-9a-f]{64}$/.test(token)) return card(`<h2>This link doesn't look right</h2><p class="muted">Please open the link from your email again, or ask the person who sent it for a new one.</p>`);
   let r;
   try { r = await fetch(FN + "?t=" + token, { headers }); } catch { return card(`<h2>Can't connect</h2><p class="muted">Check your internet connection and reload the page.</p>`); }
+  const d = await r.json().catch(() => ({}));
   if (r.status === 404) return card(`<h2>Link not found</h2><p class="muted">This link may have been replaced. Please ask the person who sent it for a new one.</p>`);
-  const d = await r.json();
+  if (!r.ok || !d.status) {
+    card(`<h2>Something went wrong</h2><p class="muted">We couldn't open your profile just now. Please try again in a minute.</p><button class="btn primary" id="retry">Try again</button>`);
+    document.getElementById("retry").onclick = start;
+    return;
+  }
   if (d.status === "completed") return done(true);
   first = d.first_name || "";
-  try { const s = JSON.parse(localStorage.getItem(KEY) || "null"); if (s && Array.isArray(s.answers)) { answers = s.answers; i = Math.min(s.i || 0, ITEMS.length - 1); } } catch {}
+  try { const s = JSON.parse(localStorage.getItem(KEY) || "null"); if (s && Array.isArray(s.answers)) { answers = s.answers.slice(0, ITEMS.length); } } catch {}
   intro();
 }
 
+// First group still missing a Most or a Least; ITEMS.length when every group is answered.
+function firstOpen() {
+  const n = ITEMS.findIndex((_, k) => !answers[k] || answers[k].m == null || answers[k].l == null);
+  return n < 0 ? ITEMS.length : n;
+}
+
 function intro() {
-  const resume = answers.filter((a) => a && a.m != null && a.l != null).length;
+  const resume = answers.some((a) => a && (a.m != null || a.l != null));
   card(`<h1>Work Style Profile</h1>
   <p>Hi ${esc(first)}. This short profile shows how you like to work, make decisions and communicate. It takes about 10 minutes.</p>
   <h3>How it works</h3>
@@ -61,8 +72,11 @@ function intro() {
   <li>There are no right or wrong answers. Go with your first instinct.</li></ul>
   <p class="muted small" style="margin-top:12px">Your answers go to the people who invited you and are used to set up good working relationships.</p>
   <button class="btn primary" id="go">${resume ? "Continue where you left off" : "Start"}</button>`);
-  document.getElementById("go").onclick = () => { if (!resume) i = 0; else i = Math.min(resume, ITEMS.length - 1); q(); };
+  document.getElementById("go").onclick = () => { i = Math.min(firstOpen(), ITEMS.length - 1); go(); };
 }
+
+// Show group i from the top of the page (on a phone the buttons are below the fold).
+function go() { saveLocal(); q(); scrollTo(0, 0); }
 
 function q() {
   const a = answers[i] || { m: null, l: null };
@@ -71,8 +85,8 @@ function q() {
   card(`<div class="row"><span class="q">Group ${i + 1} of ${ITEMS.length}</span><span class="grow"></span><span class="legend"><span>Most like me</span><span>Least like me</span></span></div>
   <div class="prog"><i style="width:${(i / ITEMS.length) * 100}%"></i></div>
   <div class="opts">${item.map((s, k) => `<div class="opt ${a.m === k ? "m" : ""}"><span class="t">${esc(s.text)}</span>
-    <button class="pick most ${a.m === k ? "on" : ""}" data-k="${k}" data-w="m" aria-label="Most like me">Most</button>
-    <button class="pick least ${a.l === k ? "on" : ""}" data-k="${k}" data-w="l" aria-label="Least like me">Least</button></div>`).join("")}</div>
+    <button class="pick most ${a.m === k ? "on" : ""}" data-k="${k}" data-w="m" aria-pressed="${a.m === k}" aria-label="Most like me: ${esc(s.text)}">Most</button>
+    <button class="pick least ${a.l === k ? "on" : ""}" data-k="${k}" data-w="l" aria-pressed="${a.l === k}" aria-label="Least like me: ${esc(s.text)}">Least</button></div>`).join("")}</div>
   <div class="row"><button class="btn" id="back" ${i === 0 ? "disabled" : ""}>Back</button><span class="grow"></span>
   <span class="muted small" id="hint">${ready ? "" : "Pick one Most and one Least"}</span>
   <button class="btn primary" id="next" ${ready ? "" : "disabled"}>${i === ITEMS.length - 1 ? "Finish" : "Next"}</button></div>`);
@@ -81,12 +95,15 @@ function q() {
     const cur = { ...(answers[i] || { m: null, l: null }) };
     cur[w] = k; if (cur[o] === k) cur[o] = null;
     answers[i] = cur; saveLocal(); q();
+    root.querySelector(`.pick[data-k="${k}"][data-w="${w}"]`).focus({ preventScroll: true }); // keep keyboard users in place
   });
-  document.getElementById("back").onclick = () => { i--; saveLocal(); q(); };
-  document.getElementById("next").onclick = () => { if (i < ITEMS.length - 1) { i++; saveLocal(); q(); } else submit(); };
+  document.getElementById("back").onclick = () => { i--; go(); };
+  document.getElementById("next").onclick = () => { if (i < ITEMS.length - 1) { i++; go(); } else submit(); };
 }
 
 async function submit() {
+  const open = firstOpen();
+  if (open < ITEMS.length) { i = open; return go(); }
   card(`<p class="muted">Sending your answers…</p>`);
   try {
     const r = await fetch(FN, { method: "POST", headers, body: JSON.stringify({ t: token, answers }) });

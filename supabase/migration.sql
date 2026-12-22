@@ -66,9 +66,30 @@ create policy people_delete on public.people for delete to authenticated using (
 revoke all on public.team_access, public.people from anon;
 grant select, insert, update, delete on public.team_access, public.people to authenticated;
 
--- Dashboard users may only change these columns; answers and scores come from the survey function.
+-- Dashboard users may only change these columns. They can clear results (for a retake) but not write them; see guard_results.
 revoke update on public.people from authenticated;
 grant update (name, email, grp, company, note, status, answers, scores, primary_style, secondary_style, completed_at) on public.people to authenticated;
+
+-- Results come only from the survey function (service_role). Signed-in dashboard users may clear them, never set them.
+create or replace function public.guard_results() returns trigger
+language plpgsql set search_path = public as $$
+begin
+  if current_user <> 'authenticated' then return new; end if;
+  if tg_op = 'UPDATE'
+     and (new.answers, new.scores, new.primary_style, new.secondary_style, new.completed_at)
+         is not distinct from (old.answers, old.scores, old.primary_style, old.secondary_style, old.completed_at)
+     and new.status = old.status then
+    return new;
+  end if;
+  if new.answers is not null or new.scores is not null or new.primary_style is not null
+     or new.secondary_style is not null or new.completed_at is not null or new.status = 'completed' then
+    raise exception 'results_read_only';
+  end if;
+  return new;
+end $$;
+drop trigger if exists guard_results on public.people;
+create trigger guard_results before insert or update on public.people
+  for each row execute function public.guard_results();
 
 -- An owner can't remove or demote the last owner.
 create or replace function public.keep_one_owner() returns trigger

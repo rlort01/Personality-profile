@@ -4,7 +4,7 @@
 //   focus (tasks and results   vs  people and relationships)
 // P Pioneer  = fast + task      C Connector = fast + people
 // A Anchor   = steady + people  R Architect = steady + task
-// Loaded by the survey page and the dashboard (browser) and by the survey server function (Deno).
+// Loaded by the survey page and the dashboard. sync.sh copies the scoring part into the survey server function.
 
 export const STYLE_KEYS = ["P", "C", "A", "R"];
 
