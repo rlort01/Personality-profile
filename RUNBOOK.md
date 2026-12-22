@@ -4,6 +4,10 @@ A DiSC-style work style assessment for Motion PMG. Original questions and write-
 People get a private link by email, answer 24 "most like me / least like me" groups, and the results show up
 on a private dashboard with communication tips and best-match suggestions (PM ↔ owner, employee ↔ boss, peers).
 
+> **Status, 2026-12-22:** the site and the Supabase project below could not be reached, and neither was listed in the
+> Motion PMG Vercel team or Supabase organization. Confirm where they live, or set up new ones, before sending invites.
+> For a new Supabase project, update `web/config.js`, run the migration, add the first owner to `team_access`, deploy the functions and set the secrets.
+
 | Piece | Where |
 |---|---|
 | Site | `web/` — static pages on Vercel (team Motion PMG, project `work-style-profile`, root directory `web`). Live: https://work-style-profile-one.vercel.app. `dashboard.html` results, `take.html` the survey |
