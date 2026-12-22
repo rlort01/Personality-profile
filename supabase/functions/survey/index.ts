@@ -1,5 +1,5 @@
 // Public survey endpoint. Respondents never sign in: the private link token identifies them.
-// GET  ?t=TOKEN          -> { first_name, status, items }   (marks the link as started)
+// GET  ?t=TOKEN          -> { first_name, status, count }   (marks the link as started)
 // POST { t, answers }    -> { ok: true }                    (scores and saves; one submission per link)
 import { createClient } from "npm:@supabase/supabase-js@2.45.4";
 import { score, ITEM_COUNT } from "./score.js";
@@ -23,7 +23,7 @@ Deno.serve(async (req) => {
       if (!okToken(t)) return json({ error: "not_found" }, 404);
       const { data: p } = await db.from("people").select("id,name,status").eq("token", t).maybeSingle();
       if (!p) return json({ error: "not_found" }, 404);
-      if (p.status === "new" || p.status === "sent") await db.from("people").update({ status: "started" }).eq("id", p.id);
+      if (p.status === "new" || p.status === "sent") await db.from("people").update({ status: "started" }).eq("id", p.id).in("status", ["new", "sent"]);
       return json({ first_name: String(p.name).split(/\s+/)[0], status: p.status === "completed" ? "completed" : "open", count: ITEM_COUNT });
     }
     if (req.method !== "POST") return json({ error: "method_not_allowed" }, 405);
@@ -45,7 +45,7 @@ Deno.serve(async (req) => {
     for (const o of owners ?? []) {
       await sendMail(o.email, `${p.name} finished the Work Style Profile`,
         `<p><b>${esc(p.name)}</b> (${esc(p.grp)}) just finished the Work Style Profile.</p>` +
-        (app ? `<p><a href="${app}/dashboard.html#person=${p.id}">See the results</a></p>` : "")).catch(() => {});
+        (app ? `<p><a href="${app}/dashboard.html#person=${p.id}">See the results</a></p>` : "")).catch((e) => console.error(e));
     }
     return json({ ok: true });
   } catch (e) {

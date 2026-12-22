@@ -13,11 +13,18 @@ export async function sendMail(to: string, subject: string, html: string, replyT
   if (!key) throw new Error("mail_not_configured");
   const from = Deno.env.get("MAIL_FROM") ?? "Motion PMG <profile@motionpmg.com>";
   const reply = replyTo || Deno.env.get("MAIL_REPLY_TO") || undefined;
-  const r = await fetch("https://api.resend.com/emails", {
+  const send = () => fetch("https://api.resend.com/emails", {
     method: "POST",
     headers: { Authorization: `Bearer ${key}`, "Content-Type": "application/json" },
     body: JSON.stringify({ from, to: [to], subject, html: wrap(html), ...(reply ? { reply_to: reply } : {}) }),
   });
+  let r = await send();
+  // Resend limits sends per second. Wait and try again instead of dropping the email.
+  for (let n = 1; r.status === 429 && n <= 3; n++) {
+    await r.body?.cancel();
+    await new Promise((done) => setTimeout(done, n * 1000));
+    r = await send();
+  }
   if (!r.ok) throw new Error(`mail_failed_${r.status}: ${await r.text()}`);
   return await r.json();
 }

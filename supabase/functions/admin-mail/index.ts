@@ -49,9 +49,9 @@ Deno.serve(async (req) => {
           `<p style="color:#5b6478;font-size:13px">This link is just for you. Please don't forward it.</p>`;
         try {
           await sendMail(p.email, p.sent_count ? "Reminder: your Work Style Profile" : "Your Work Style Profile", html, me);
-          await db.from("people").update({
-            status: p.status === "new" ? "sent" : p.status, sent_count: (p.sent_count ?? 0) + 1, last_sent_at: new Date().toISOString(),
-          }).eq("id", p.id);
+          await db.from("people").update({ sent_count: (p.sent_count ?? 0) + 1, last_sent_at: new Date().toISOString() }).eq("id", p.id);
+          // Only new -> sent. They may have opened or finished it since the list was read.
+          await db.from("people").update({ status: "sent" }).eq("id", p.id).eq("status", "new");
           results[p.id] = "sent";
         } catch (e) {
           console.error(e);
